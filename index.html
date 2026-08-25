@@ -193,7 +193,8 @@
 
   function resetAsHost(){
     if(!isHost) return;
-    state=freshState(); render(); broadcast('state',{state});
+    const nextVersion=(state.version??0)+1;
+    state={...freshState(),version:nextVersion}; render(); broadcast('state',{state});
   }
 
   async function disconnect(send=true){
