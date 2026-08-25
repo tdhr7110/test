@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>ONLINE TIC TAC TOE</title>
+  <style>
+    :root{color-scheme:dark;--bg:#080b16;--panel:#11172a;--line:#2b3659;--text:#eef3ff;--muted:#9aa8c7;--accent:#61dafb;--accent2:#b16cff;--danger:#ff6b8a;--ok:#65e6a6}
+    *{box-sizing:border-box} body{margin:0;min-height:100vh;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:radial-gradient(circle at top,#182342 0,#080b16 55%);color:var(--text);display:flex;justify-content:center}
+    main{width:min(720px,100%);padding:24px 16px 48px}.card{background:rgba(17,23,42,.92);border:1px solid var(--line);border-radius:20px;padding:18px;box-shadow:0 24px 80px rgba(0,0,0,.28)}
+    h1{font-size:clamp(24px,6vw,38px);margin:4px 0 6px;letter-spacing:.04em}.sub{color:var(--muted);margin:0 0 18px}.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1 1 160px}
+    button,input{font:inherit;border-radius:12px;border:1px solid var(--line);min-height:46px}button{cursor:pointer;background:linear-gradient(135deg,#243255,#182240);color:var(--text);font-weight:800;padding:0 16px}button.primary{background:linear-gradient(135deg,var(--accent2),#4d7cff);border:0}button:disabled{opacity:.45;cursor:not-allowed}
+    input{background:#090e1d;color:var(--text);padding:0 14px;text-transform:uppercase;letter-spacing:.14em;font-weight:800}.label{font-size:12px;color:var(--muted);margin:14px 0 6px}.room{font-size:32px;font-weight:900;letter-spacing:.18em;color:var(--accent);word-break:break-all}.status{margin:14px 0;padding:12px;border-radius:12px;background:#0b1020;border:1px solid var(--line);color:var(--muted)}
+    .status.ok{color:var(--ok)}.status.warn{color:#ffd36a}.status.bad{color:var(--danger)}
+    .game{display:none;margin-top:18px}.game.show{display:block}.hud{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:14px}.pill{border:1px solid var(--line);border-radius:999px;padding:8px 12px;color:var(--muted)}.pill strong{color:var(--text)}
+    .board{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:520px;margin:0 auto}.cell{aspect-ratio:1;border-radius:18px;border:1px solid var(--line);background:#0a1020;color:var(--text);font-size:clamp(48px,18vw,96px);font-weight:900;display:grid;place-items:center;transition:.15s transform,.15s border-color}.cell:not(:disabled):active{transform:scale(.97)}.cell.x{color:var(--accent)}.cell.o{color:#ff8ad8}.cell.win{border-color:var(--ok);box-shadow:0 0 0 2px rgba(101,230,166,.18) inset}
+    .actions{display:flex;gap:10px;margin-top:16px}.actions button{flex:1}.tiny{font-size:12px;color:var(--muted);margin-top:16px;line-height:1.55}.sep{height:1px;background:var(--line);margin:18px 0}.hidden{display:none!important}
+  </style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>ONLINE TIC TAC TOE</h1>
+    <p class="sub">Supabase Realtime 接続テスト / 2人対戦</p>
+
+    <div id="lobby">
+      <div class="row">
+        <button class="primary" id="createBtn">部屋を作る</button>
+        <input id="roomInput" maxlength="6" placeholder="ROOM" autocomplete="off" />
+        <button id="joinBtn">部屋に参加</button>
+      </div>
+      <div class="label">ROOM CODE</div>
+      <div class="room" id="roomCode">------</div>
+      <div class="status" id="status">「部屋を作る」か、6桁のコードを入力してください。</div>
+    </div>
+
+    <section class="game" id="game">
+      <div class="sep"></div>
+      <div class="hud">
+        <div class="pill">あなた: <strong id="myMark">-</strong></div>
+        <div class="pill" id="turnText">待機中</div>
+      </div>
+      <div class="board" id="board"></div>
+      <div class="actions">
+        <button id="rematchBtn" disabled>もう一度</button>
+        <button id="leaveBtn">退出</button>
+      </div>
+    </section>
+
+    <p class="tiny">この版は通信確認用MVPです。ゲーム状態はSupabase Realtimeの公開Broadcastで同期し、DBには保存しません。ルームコードを知っている人はチャンネルへ参加できるため、本番サービス用の認証・不正対策は未実装です。</p>
+  </div>
+</main>
+
+<script type="module">
+  import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.112.4';
+
+  const SUPABASE_URL = 'https://obnulnyfwzewzxgeycnn.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_6eunfSW5fXFpUyTKv-B2Jw_FGDA9dRN';
+  const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    createBtn:$('createBtn'), joinBtn:$('joinBtn'), roomInput:$('roomInput'), roomCode:$('roomCode'), status:$('status'),
+    game:$('game'), board:$('board'), myMark:$('myMark'), turnText:$('turnText'), rematchBtn:$('rematchBtn'), leaveBtn:$('leaveBtn')
+  };
+
+  const clientId = crypto.randomUUID();
+  let channel = null;
+  let isHost = false;
+  let myMark = null;
+  let guestId = null;
+  let roomCode = null;
+  let connected = false;
+  let state = freshState();
+
+  function freshState(){ return { board:Array(9).fill(''), turn:'X', winner:null, draw:false, winLine:[], version:0 }; }
+  function makeCode(){
+    const chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    return Array.from({length:6},()=>chars[Math.floor(Math.random()*chars.length)]).join('');
+  }
+  function setStatus(text,type=''){
+    els.status.textContent=text;
+    els.status.className='status'+(type?' '+type:'');
+  }
+  function setRoom(code){ roomCode=code; els.roomCode.textContent=code||'------'; }
+
+  function render(){
+    els.game.classList.toggle('show', !!myMark);
+    els.myMark.textContent=myMark||'-';
+    const done=state.winner||state.draw;
+    if(state.winner) els.turnText.textContent=`${state.winner} の勝ち！`;
+    else if(state.draw) els.turnText.textContent='引き分け';
+    else if(!connected) els.turnText.textContent='相手待ち';
+    else els.turnText.textContent=state.turn===myMark?'あなたの番':'相手の番';
+    els.rematchBtn.disabled=!done || !connected;
+
+    els.board.innerHTML='';
+    state.board.forEach((value,i)=>{
+      const b=document.createElement('button');
+      b.className='cell'+(value?' '+value.toLowerCase():'')+(state.winLine.includes(i)?' win':'');
+      b.textContent=value;
+      b.disabled=!connected || done || !!value || state.turn!==myMark;
+      b.addEventListener('click',()=>attemptMove(i));
+      els.board.appendChild(b);
+    });
+  }
+
+  function outcome(board){
+    const lines=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+    for(const line of lines){
+      const [a,b,c]=line;
+      if(board[a] && board[a]===board[b] && board[a]===board[c]) return {winner:board[a],line};
+    }
+    return {winner:null,line:[],draw:board.every(Boolean)};
+  }
+
+  function hostApplyMove(index,actorMark){
+    if(!isHost || !connected || state.winner || state.draw) return;
+    if(actorMark!==state.turn || state.board[index]) return;
+    const board=[...state.board]; board[index]=actorMark;
+    const result=outcome(board);
+    state={board,turn:actorMark==='X'?'O':'X',winner:result.winner,draw:!!result.draw,winLine:result.line,version:state.version+1};
+    render();
+    broadcast('state',{state});
+  }
+
+  function attemptMove(index){
+    if(state.turn!==myMark || state.board[index] || state.winner || state.draw) return;
+    if(isHost) hostApplyMove(index,'X');
+    else broadcast('move_request',{from:clientId,index,mark:'O'});
+  }
+
+  async function broadcast(event,payload){
+    if(!channel) return;
+    await channel.send({type:'broadcast',event,payload});
+  }
+
+  async function connect(code,host){
+    await disconnect(false);
+    isHost=host; myMark=host?'X':null; guestId=null; connected=false; state=freshState(); setRoom(code); render();
+    setStatus('Supabase Realtimeへ接続中…','warn');
+
+    channel=sb.channel(`ttt-${code}`,{config:{broadcast:{ack:true}}});
+
+    channel
+      .on('broadcast',{event:'join_request'},({payload})=>{
+        if(!isHost || !payload?.from) return;
+        if(guestId && guestId!==payload.from){
+          broadcast('room_full',{to:payload.from}); return;
+        }
+        guestId=payload.from; connected=true; render();
+        setStatus('対戦相手が参加しました。ゲーム開始！','ok');
+        broadcast('welcome',{to:guestId,mark:'O',state});
+      })
+      .on('broadcast',{event:'welcome'},({payload})=>{
+        if(isHost || payload?.to!==clientId) return;
+        myMark='O'; state=payload.state||freshState(); connected=true; render();
+        setStatus('接続成功。あなたは O です。','ok');
+      })
+      .on('broadcast',{event:'room_full'},({payload})=>{
+        if(payload?.to===clientId){ setStatus('この部屋はすでに2人参加しています。','bad'); }
+      })
+      .on('broadcast',{event:'move_request'},({payload})=>{
+        if(!isHost || payload?.from!==guestId) return;
+        hostApplyMove(Number(payload.index),'O');
+      })
+      .on('broadcast',{event:'state'},({payload})=>{
+        if(isHost || !payload?.state) return;
+        if((payload.state.version??0) < (state.version??0)) return;
+        state=payload.state; render();
+      })
+      .on('broadcast',{event:'rematch_request'},({payload})=>{
+        if(!isHost || payload?.from!==guestId) return;
+        resetAsHost();
+      })
+      .on('broadcast',{event:'guest_left'},({payload})=>{
+        if(!isHost || payload?.from!==guestId) return;
+        guestId=null; connected=false; render(); setStatus('相手が退出しました。新しい参加者を待っています。','warn');
+      })
+      .on('broadcast',{event:'host_left'},()=>{
+        if(isHost) return;
+        connected=false; render(); setStatus('ホストが退出しました。','bad');
+      })
+      .subscribe(async(status)=>{
+        if(status==='SUBSCRIBED'){
+          if(isHost){ setStatus('部屋を作成しました。コードを相手に送ってください。','ok'); }
+          else { setStatus('部屋を探しています…','warn'); await broadcast('join_request',{from:clientId}); }
+        } else if(status==='CHANNEL_ERROR' || status==='TIMED_OUT'){
+          setStatus('Realtime接続に失敗しました。ページを再読み込みしてください。','bad');
+        }
+      });
+  }
+
+  function resetAsHost(){
+    if(!isHost) return;
+    state=freshState(); render(); broadcast('state',{state});
+  }
+
+  async function disconnect(send=true){
+    if(channel){
+      if(send){ await broadcast(isHost?'host_left':'guest_left',{from:clientId}); }
+      await sb.removeChannel(channel);
+    }
+    channel=null;
+  }
+
+  els.createBtn.addEventListener('click',()=>connect(makeCode(),true));
+  els.joinBtn.addEventListener('click',()=>{
+    const code=els.roomInput.value.trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
+    if(code.length!==6){ setStatus('6桁のルームコードを入力してください。','bad'); return; }
+    connect(code,false);
+  });
+  els.roomInput.addEventListener('input',e=>e.target.value=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6));
+  els.roomInput.addEventListener('keydown',e=>{ if(e.key==='Enter') els.joinBtn.click(); });
+  els.rematchBtn.addEventListener('click',()=> isHost?resetAsHost():broadcast('rematch_request',{from:clientId}));
+  els.leaveBtn.addEventListener('click',async()=>{
+    await disconnect(true); isHost=false; myMark=null; guestId=null; connected=false; state=freshState(); setRoom(null); render(); setStatus('退出しました。');
+  });
+  window.addEventListener('beforeunload',()=>{ if(channel) broadcast(isHost?'host_left':'guest_left',{from:clientId}); });
+
+  render();
+</script>
+</body>
+</html>
